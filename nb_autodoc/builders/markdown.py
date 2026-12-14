@@ -27,6 +27,7 @@ from nb_autodoc.manager import (
 from nb_autodoc.typing import T_Definition
 from nb_autodoc.utils import (
     calculate_relpath,
+    format_type_params,
     get_first_element,
     isenumclass,
     stringify_signature,
@@ -119,7 +120,7 @@ def get_class_title(dobj: Class) -> str:
             kind = "abstract class"
         else:
             kind = "class"
-    body = dobj.name
+    body = dobj.name + format_type_params(dobj.type_params)
     if not isenumclass(dobj.pyobj):
         if dobj.signature:
             body += stringify_signature(dobj.signature)
@@ -147,11 +148,10 @@ def get_function_title(dobj: Function) -> str:
         else:
             builder.append("def")
         kind = " ".join(builder)
-    body = dobj.name
     if dobj.signature:
-        body += stringify_signature(dobj.signature)
+        body = dobj.name + stringify_signature(dobj.signature)
     else:
-        body += "(<auto>)"
+        body = dobj.name + format_type_params(dobj.type_params) + "(<auto>)"
     return f"_{kind}_ `{body}`"
 
 
@@ -168,7 +168,7 @@ def get_variable_title(dobj: Variable) -> str:
             kind = "instance-var" if dobj.is_instvar else "class-var"
         else:
             kind = "var"
-    body = dobj.name
+    body = dobj.name + format_type_params(dobj.type_params)
     return f"_{kind}_ `{body}`"
 
 

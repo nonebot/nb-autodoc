@@ -1,6 +1,9 @@
+import sys
+
 import pytest
 
 from nb_autodoc.manager import Function, ModuleManager
+from nb_autodoc.utils import stringify_signature
 
 from .utils import uncache_import
 
@@ -222,7 +225,76 @@ class TestClass:
         ]
 
 
+class TestClassSignature:
+    def test_generated_and_inherited_init(self):
+        from .managerdata import class_signature
+
+        manager = ModuleManager(class_signature)
+        module = next(iter(manager.modules.values()))
+        error = module.members["MyError"]
+        assert error.signature is not None
+        assert stringify_signature(error.signature) == "(status=0, message=None)"
+
+        data = module.members["Data"]
+        assert data.signature is not None
+        assert list(data.signature.parameters) == ["a", "b", "c"]
+        assert data.signature.parameters["c"].default == "field(default_factory=list)"
+
+        point = module.members["Point"]
+        assert point.signature is not None
+        assert list(point.signature.parameters) == ["x", "y"]
+        assert point.signature.parameters["y"].default == "0"
+
+
+class TestPEP695:
+    def test_type_alias_and_type_params(self):
+        if sys.version_info < (3, 12):
+            return
+        from .managerdata import pep695
+
+        manager = ModuleManager(pep695)
+        module = next(iter(manager.modules.values()))
+        intlist = module.members["IntList"]
+        assert intlist.is_typealias
+        assert str(intlist.annotation) == "list[int]"
+        pair = module.members["Pair"]
+        assert pair.is_typealias
+        assert len(pair.type_params) == 1
+        assert str(pair.annotation) == "tuple[T, T]"
+        assert len(module.members["identity"].type_params) == 1
+        box = module.members["Box"]
+        assert len(box.type_params) == 1
+        # class title renders type params once, signature must not carry them
+        assert box.signature is not None
+        assert not getattr(box.signature, "type_params", ())
+
+        from nb_autodoc.builders.markdown import get_class_title, get_function_title
+
+        assert get_class_title(box) == "_class_ `Box[T: int](value)`"
+        assert get_function_title(module.members["identity"]) == (
+            "_def_ `identity[T](x)`"
+        )
+
+
 class TestVariable:
+    def test_pep604_alias(self):
+        if sys.version_info < (3, 10):
+            return
+        from .managerdata import multiline_union, union_alias
+
+        manager = ModuleManager(union_alias)
+        module = next(iter(manager.modules.values()))
+        alias = module.members["h"]
+        assert alias.is_typealias
+        assert str(alias.annotation) == "int | str"
+
+        # inline comments must not truncate a multi-line PEP 604 alias
+        manager = ModuleManager(multiline_union)
+        module = next(iter(manager.modules.values()))
+        alias = module.members["FileTypes"]
+        assert alias.is_typealias
+        assert str(alias.annotation) == "int | str | bytes"
+
     def test_is_typealias(self):
         from .managerdata import variable_is_typealias
 
@@ -232,6 +304,7 @@ class TestVariable:
         assert module.members["b"].is_typealias
         assert module.members["c"].is_typealias
         assert module.members["f"].is_typealias
+        assert module.members["g"].is_typealias
         assert not module.members["d"].is_typealias
         assert not module.members["e"].is_typealias
 
@@ -246,3 +319,7 @@ class TestVariable:
             str(annotation)
             == "set[int] | set[str] | dict[int, f] | dict[str, f] | None"
         )
+        # inline comments in multi-line type alias must not truncate the expression
+        annotation = module.members["g"].annotation
+        assert annotation is not None
+        assert str(annotation) == "set[int] | set[str] | dict[int, g]"

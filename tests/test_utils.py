@@ -1,6 +1,7 @@
 import ast
 import inspect
 import os
+import sys
 import textwrap
 from functools import partial
 from pathlib import Path
@@ -12,6 +13,7 @@ from nb_autodoc.utils import (
     calculate_relpath,
     cleandoc,
     dedent,
+    format_type_params,
     getmodulename,
     stringify_signature,
 )
@@ -26,7 +28,7 @@ def _is_str_node(node: ast.Expr) -> bool:
     node = node.value  # type: ignore
 
     if sys.version_info >= (3, 8):
-        return isinstance(node, ast.Constant) and isinstance(node.s, str)
+        return isinstance(node, ast.Constant) and isinstance(node.value, str)
     return isinstance(node, ast.Str)
 
 
@@ -75,7 +77,7 @@ def traverse_docstring(module_file: Union[Path, str]) -> List[str]:
 
     There is more trouble using import system, such as variable docstring.
     """
-    mod = ast.parse(open(module_file, "r").read())
+    mod = ast.parse(open(module_file, "r", encoding="utf-8").read())
     docstrings = _traverse_docstring(mod)
     return docstrings
 
@@ -108,6 +110,14 @@ def test_getmodulename():
     # assert getmodulename(norm("./__init__.so")) == "__init__"
     assert getmodulename(norm("/xxx.pyi")) == None
     assert getmodulename(norm("/xxx-yyy.py")) == None
+
+
+def test_format_type_params():
+    if sys.version_info < (3, 12):
+        return
+    node = ast.parse("def f[T: int, *Ts, **P](): ...").body[0]
+    assert format_type_params(getattr(node, "type_params")) == "[T: int, *Ts, **P]"
+    assert format_type_params(()) == ""
 
 
 def test_stringify_signature():

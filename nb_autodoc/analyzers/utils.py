@@ -236,22 +236,21 @@ def signature_from_ast(
     params = []
     defaults = args.defaults
     kwdefaults = args.kw_defaults
-    non_default_count = len(args.args) - len(defaults)
+    posonlyargs = getattr(args, "posonlyargs", [])
+    # defaults are right-aligned over posonlyargs + args (PEP 570)
+    positionalargs = [*posonlyargs, *args.args]
+    non_default_count = len(positionalargs) - len(defaults)
     _empty = Parameter.empty
-    if sys.version_info >= (3, 8):
-        for arg in args.posonlyargs:
-            params.append(
-                Parameter(
-                    arg.arg,
-                    Parameter.POSITIONAL_ONLY,
-                    annotation=arg.annotation or _empty,
-                )
-            )
-    for index, arg in enumerate(args.args):
+    for index, arg in enumerate(positionalargs):
+        kind = (
+            Parameter.POSITIONAL_ONLY
+            if index < len(posonlyargs)
+            else Parameter.POSITIONAL_OR_KEYWORD
+        )
         params.append(
             Parameter(
                 arg.arg,
-                Parameter.POSITIONAL_OR_KEYWORD,
+                kind,
                 default=(
                     _empty
                     if index < non_default_count

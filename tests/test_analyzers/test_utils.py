@@ -58,3 +58,11 @@ def test_signature_from_ast():
         assert params["a"].default is Parameter.empty
         assert params["b"].default is Parameter.empty
         assert params["c"].default.__class__ is ast.Constant
+
+        # PEP 570: defaults are right-aligned over posonlyargs + args
+        node = get_node("(a=1, /, b=2)")
+        signature = signature_from_ast(node.args, node.returns)
+        params = dict(signature.parameters)
+        assert params["a"].kind is _posonly
+        assert params["a"].default.__class__ is ast.Constant
+        assert params["b"].default.__class__ is ast.Constant

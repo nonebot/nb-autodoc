@@ -66,7 +66,22 @@ def get_signable_func(obj: Any) -> Any:
     if isinstance(obj, type):
         if type(obj).__call__ is not type.__call__:
             return _unwrap_until_sig(obj.__call__)
-        elif obj.__new__ is not object.__new__:
+        # Prefer constructor explicitly defined in the class or its base classes.
+        # Looking up `obj.__new__` directly may hit an inherited builtin
+        # (e.g. `list.__new__`, `BaseException.__new__`) and skip a user-defined
+        # `__init__` (see `Message`, `ParserExit`).
+        for cls in obj.__mro__:
+            if cls is object:
+                continue
+            new = cls.__dict__.get("__new__")
+            if isinstance(new, staticmethod):
+                new = new.__func__
+            if isinstance(new, FunctionType):
+                return _unwrap_until_sig(new)
+            init = cls.__dict__.get("__init__")
+            if isinstance(init, FunctionType):
+                return _unwrap_until_sig(init)
+        if obj.__new__ is not object.__new__:
             return _unwrap_until_sig(obj.__new__)
         elif getattr(obj, "__init__") is not object.__init__:
             return _unwrap_until_sig(getattr(obj, "__init__"))
@@ -528,6 +543,10 @@ class Class:
     def fullname(self) -> str:
         return f"{self.module.name}:{self.qualname}"
 
+    @property
+    def type_params(self) -> tuple[ast.AST, ...]:
+        return self.astobj.type_params
+
     @cached_property
     def t_namespace(self) -> dict[str, Any]:
         globalns = self.module.t_namespace
@@ -546,6 +565,82 @@ class Class:
         sig = Function._get_signature(self.pyobj, self.module.manager.modules)
         if sig:
             return _skip_signature_bound_arg(sig)
+        return self._signature_from_ast()
+
+    def _signature_from_ast(self) -> FunctionSignature | None:
+        """Derive signature for dataclass / NamedTuple with generated `__init__`."""
+        clsobj = self.pyobj
+        if dataclasses.is_dataclass(clsobj):
+            return self._dataclass_signature()
+        if isnamedtuple(clsobj):
+            return self._namedtuple_signature()
+
+    def _field_annotation(self, name: str, fallback: Any = None) -> Any:
+        astobj = self.astobj.scope.get(name)
+        if isinstance(astobj, AssignData) and astobj.annotation is not None:
+            return self.module.build_static_ann(astobj.annotation)
+        return fallback
+
+    def _field_default(self, name: str, fallback: Any = Parameter.empty) -> Any:
+        astobj = self.astobj.scope.get(name)
+        if isinstance(astobj, AssignData) and astobj.value:
+            return _AlwaysStr(cleanexpr(astobj.value))
+        return fallback
+
+    def _dataclass_signature(self) -> FunctionSignature | None:
+        try:
+            fields = dataclasses.fields(self.pyobj)
+        except TypeError:  # pragma: no cover
+            return None
+        params = []
+        kwonly = []
+        params_obj = getattr(self.pyobj, "__dataclass_params__", None)
+        class_kw_only = bool(getattr(params_obj, "kw_only", False))
+        missing = dataclasses.MISSING
+        for f in fields:
+            if not getattr(f, "init", True):
+                continue
+            if f.default is not missing:
+                default = self._field_default(f.name, _AlwaysStr(repr(f.default)))
+            elif f.default_factory is not missing:
+                default = self._field_default(
+                    f.name, _AlwaysStr(f"{f.default_factory!r}()")
+                )
+            else:
+                default = Parameter.empty
+            annotation = self._field_annotation(f.name, Parameter.empty)
+            param = AnnParameter(
+                f.name,
+                Parameter.POSITIONAL_OR_KEYWORD,
+                default=default,
+                annotation=annotation,
+            )
+            if class_kw_only or getattr(f, "kw_only", False):
+                param = param.replace(kind=Parameter.KEYWORD_ONLY)
+                kwonly.append(param)
+            else:
+                params.append(param)
+        return FunctionSignature([*params, *kwonly], return_annotation=Parameter.empty)
+
+    def _namedtuple_signature(self) -> FunctionSignature | None:
+        fields = tuple(getattr(self.pyobj, "_fields", ()))
+        defaults = getattr(self.pyobj, "_field_defaults", {})
+        non_default_count = len(fields) - len(defaults)
+        params = []
+        for index, name in enumerate(fields):
+            if index < non_default_count:
+                default = Parameter.empty
+            else:
+                default = self._field_default(name, _AlwaysStr(repr(defaults[name])))
+            params.append(
+                AnnParameter(
+                    name,
+                    Parameter.POSITIONAL_OR_KEYWORD,
+                    default=default,
+                    annotation=self._field_annotation(name, Parameter.empty),
+                )
+            )
+        return FunctionSignature(params, return_annotation=Parameter.empty)
 
     def add_member(self, name: str, obj: T_ClassMember) -> None:
         self.members[name] = self.module.manager.context[f"{self.fullname}.{name}"] = (
@@ -724,6 +819,12 @@ class Function:
     def fullname(self) -> str:
         return f"{self.module.name}:{self.qualname}"
 
+    @property
+    def type_params(self) -> tuple[ast.AST, ...]:
+        if isinstance(self.astobj, FunctionDefData):
+            return self.astobj.type_params
+        return ()
+
     @cached_property
     def signature(self) -> FunctionSignature | None:
         """Get signature on unwrapped function, or None."""
@@ -731,7 +832,9 @@ class Function:
             raise RuntimeError
         sig = Function._get_signature(self.func, self.module.manager.modules)
         if sig and self.cls and isinstance(self.pyobj, (FunctionType, classmethod)):
-            return _skip_signature_bound_arg(sig)
+            sig = _skip_signature_bound_arg(sig)
+        if sig:
+            sig = _with_type_params(sig, self.type_params)
         return sig
 
     @cached_property
@@ -741,16 +844,20 @@ class Function:
             overloads = []
             for overload in self.astobj.overloads:
                 doc = overload.docstring and cleandoc(overload.docstring)
+                sig = _with_type_params(
+                    self.module._transform_ast_signature(overload.signature),
+                    overload.type_params,
+                )
+                if self.cls:
+                    sig = _with_type_params(
+                        _skip_signature_bound_arg(sig), overload.type_params
+                    )
                 overloads.append(
                     (
-                        self.module._transform_ast_signature(overload.signature),
+                        sig,
                         self.module.manager.parse_doc(doc) if doc else None,
                     )
                 )
-        if overloads and self.cls:
-            overloads = [
-                (_skip_signature_bound_arg(sig), doc) for sig, doc in overloads
-            ]
         return overloads
 
     @staticmethod
@@ -824,7 +931,16 @@ class Variable:
         return f"{self.module.name}:{self.qualname}"
 
     @property
+    def type_params(self) -> tuple[ast.AST, ...]:
+        if isinstance(self.astobj, AssignData):
+            return self.astobj.type_params
+        return ()
+
+    @property
     def is_typealias(self) -> bool:
+        if isinstance(self.astobj, AssignData) and self.astobj.type_alias:
+            # PEP 695 `type Alias = ...`
+            return True
         annotation = self.var_annotation
         # don't make class to be type alias
         if isgenericalias(self.pyobj) or (annotation and annotation.is_typealias):
@@ -851,10 +967,11 @@ class Variable:
             raise RuntimeError
         if self.is_typealias:
             astobj = cast(AssignData, self.astobj)
-            assert astobj.value, "TypeAlias must have assignment value"
-            return self.module.build_static_ann(
-                ast.parse(cleanexpr(astobj.value), mode="eval").body
-            )
+            expr = astobj.value_ast
+            if expr is None:
+                assert astobj.value, "TypeAlias must have assignment value"
+                expr = ast.parse(cleanexpr(astobj.value), mode="eval").body
+            return self.module.build_static_ann(expr)
         elif isinstance(self.pyobj, property) and self.pyobj.fget:
             sig = Function._get_signature(self.pyobj.fget, self.module.manager.modules)
             if sig and sig.return_annotation is not Parameter.empty:
@@ -905,6 +1022,13 @@ class _AlwaysStr(str):
     # let str.__repr__ have no change
     def __repr__(self) -> str:
         return self.__str__()
+
+
+def _with_type_params(sig: _TS, type_params: tuple[ast.AST, ...]) -> _TS:
+    """Attach PEP 695 generic parameters to a signature for rendering."""
+    if type_params and sig is not None:
+        sig.type_params = type_params  # type: ignore[attr-defined]
+    return sig
 
 
 def _skip_signature_bound_arg(sig: _TS) -> _TS:

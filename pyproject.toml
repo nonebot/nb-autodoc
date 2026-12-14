@@ -21,6 +21,8 @@ nb-autodoc = "nb_autodoc.__main__:main"
 [tool.black]
 line-length = 88
 target-version = ["py38"]
+# PEP 695 test data is not parsable by black's py38 grammar
+force-exclude = 'tests/(?:analyzer|manager)data/pep695\.py'
 
 [tool.isort]
 profile = "black"

@@ -352,7 +352,7 @@ class _StubSourceFileLoader(SourceFileLoader):
     def exec_module(self, module: types.ModuleType) -> None:
         # custom implementation because we don't want to cache bytecode
         # and need to give `annotations` flag to code compilation
-        code = open(self.path).read()
+        code = open(self.path, encoding="utf-8").read()
         # current cpython only has feature `annotations`
         # if there has more features in future, we should extract them and bitwise OR them
         flags = _co_future_flags["annotations"]

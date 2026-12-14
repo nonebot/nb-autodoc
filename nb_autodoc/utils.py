@@ -1,5 +1,6 @@
 import __future__ as _future
 
+import ast
 import os
 import re
 import sys
@@ -100,7 +101,13 @@ def isnamedtuple(typ: type) -> te.TypeGuard[T_NamedTuple]:
         return False
     if NamedTuple in getattr(typ, "__orig_bases__", ()):
         return True
-    return False
+    # Python 3.8 does not populate `__orig_bases__` for class syntax
+    fields = getattr(typ, "_fields", None)
+    return (
+        issubclass(typ, tuple)
+        and isinstance(fields, tuple)
+        and all(isinstance(name, str) for name in fields)
+    )
 
 
 def ismetaclass(cls: type) -> bool:
@@ -149,15 +156,38 @@ def findparamsource(obj: FunctionType) -> str:  # type: ignore  # mypy
     ...
 
 
+def format_type_params(type_params: t.Iterable[ast.AST]) -> str:
+    """Render PEP 695/696 generic parameter list, e.g. `[T: Base, *Ts, **P]`."""
+    parts = []
+    for param in type_params:
+        prefix = ""
+        if param.__class__.__name__ == "ParamSpec":
+            prefix = "**"
+        elif param.__class__.__name__ == "TypeVarTuple":
+            prefix = "*"
+        part = prefix + getattr(param, "name", "")
+        bound = getattr(param, "bound", None)
+        if bound is not None:
+            part += f": {ast.unparse(bound)}"
+        default = getattr(param, "default_value", None)
+        if default is not None:
+            part += f" = {ast.unparse(default)}"
+        parts.append(part)
+    if not parts:
+        return ""
+    return "[" + ", ".join(parts) + "]"
+
+
 def stringify_signature(
     sig: Signature, *, show_annotation: bool = False, show_returns: bool = False
 ) -> str:
+    type_params = format_type_params(getattr(sig, "type_params", ()))
     sig = sig.replace()
     params = sig.parameters.copy()
     if not show_annotation:
         for param in sig.parameters.values():
             params[param.name] = param.replace(annotation=Signature.empty)
-    res = str(
+    res = type_params + str(
         sig.replace(parameters=list(params.values()), return_annotation=Signature.empty)
     )
     if show_returns:

@@ -19,7 +19,10 @@ class TestAnalyzer:
         analyzer = Analyzer("<test>", "<test>", "<test>")
         globals = {}
         simple_assign = _fix(
-            ast.Assign(targets=[ast.Name("a", ctx=ast.Store())], value=ast.Str("value"))
+            ast.Assign(
+                targets=[ast.Name("a", ctx=ast.Store())],
+                value=ast.Constant("value"),
+            )
         )
         analyzer._exec_stub_safe(
             [simple_assign],

@@ -1,4 +1,5 @@
 import ast
+import sys
 
 from nb_autodoc.annotation import (
     Annotated,
@@ -8,6 +9,7 @@ from nb_autodoc.annotation import (
     GASubscript,
     Literal,
     Name,
+    Starred,
     TypingName,
     UnionType,
     _annexpr,
@@ -64,6 +66,8 @@ class TestAnnotationTransformer:
         assert transform(get_expr("t_Literal['^_^', True, enum.A]")) == Literal(
             ["^_^", True, Name("enum.A")]
         )
+        # PEP 586: negative and unary integer literal
+        assert transform(get_expr("t_Literal[-1, +2]")) == Literal([-1, 2])
         # Annotated test
         assert transform(
             get_expr("t.Annotated[A, (1, 2), ctypes('char')]")
@@ -78,6 +82,15 @@ class TestAnnotationTransformer:
         assert transform(get_expr("Tuple[str, '...']")) == GASubscript(
             TypingName("Tuple", "Tuple"), [Name("str"), ...]
         )
+        # PEP 646 type unpack (syntax is available on py3.11+)
+        if sys.version_info >= (3, 11):
+            assert transform(get_expr("Tuple[int, *Ts]")) == GASubscript(
+                TypingName("Tuple", "Tuple"), [Name("int"), Starred(Name("Ts"))]
+            )
+            assert str(transform(get_expr("Tuple[int, *Ts]"))) == "tuple[int, *Ts]"
+            assert transform(get_expr("Callable[[int, *Ts], None]")) == CallableType(
+                [Name("int"), Starred(Name("Ts"))], None
+            )
         # Callable test
         assert transform(get_expr("Callable[[], t.Any]")) == CallableType(
             [], TypingName("t.Any", "Any")

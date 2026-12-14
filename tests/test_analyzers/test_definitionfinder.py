@@ -1,4 +1,5 @@
 import ast
+import sys
 from pathlib import Path
 
 from nb_autodoc.analyzers.definitionfinder import (
@@ -12,7 +13,9 @@ from nb_autodoc.analyzers.utils import ast_parse
 
 
 def get_analyzer_data(filename: str) -> str:
-    return open(Path(__file__).parent.parent / "analyzerdata" / filename).read()
+    return open(
+        Path(__file__).parent.parent / "analyzerdata" / filename, encoding="utf-8"
+    ).read()
 
 
 class TestModuleData:
@@ -217,6 +220,23 @@ class TestDefinitionFinder:
         assert tc_classes == [ast.ImportFrom, ast.ClassDef]
         tc_classes = [i.__class__ for i in visitor.module.scope["B"].type_checking_body]
         assert tc_classes == [ast.ImportFrom, ast.ClassDef, ast.If, ast.ImportFrom]
+
+    def test_pep695(self):
+        if sys.version_info < (3, 12):
+            return
+        code = get_analyzer_data("pep695.py")
+        module = ast_parse(code)
+        visitor = DefinitionFinder(package="<test>", source=code)
+        visitor.visit(module)
+        scope = visitor.module.scope
+        assert scope["IntList"].type_alias
+        assert not scope["IntList"].type_params
+        assert isinstance(scope["IntList"].value_ast, ast.Subscript)
+        assert len(scope["Pair"].type_params) == 1
+        assert scope["Pair"].type_params[0].__class__.__name__ == "TypeVar"
+        assert len(scope["identity"].type_params) == 1
+        assert len(scope["Box"].type_params) == 1
+        assert scope["Box"].type_params[0].bound is not None
 
     def test_overload(self):
         code = get_analyzer_data("overload.py")

@@ -141,6 +141,18 @@ class Annotated(_annexpr):
         return self.origin == other.origin
 
 
+class Starred(_annexpr):
+    """PEP 646 type unpack, e.g. `tuple[int, *Ts]`."""
+
+    def __init__(self, value: _annexpr) -> None:
+        self.value = value
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Starred):
+            return False
+        return self.value == other.value
+
+
 class GASubscript(_annexpr):
     # origin is class. repr class.__name__
     def __init__(
@@ -216,6 +228,10 @@ class AnnotationTransformer(ast.NodeVisitor):  # type hint
     def visit_Name(self, node: ast.Name) -> Name:
         return self.visit_Attribute(node)  # type: ignore
 
+    def visit_Starred(self, node: ast.Starred) -> Starred:
+        # PEP 646: `tuple[int, *Ts]`, `Callable[[int, *Ts], None]`
+        return Starred(self.visit(node.value))
+
     def visit_Subscript(self, node: ast.Subscript) -> _annexpr:
         # Subscript is not generic subscript if it is typing indicator
         origin = self.visit(node.value)
@@ -251,11 +267,17 @@ class AnnotationTransformer(ast.NodeVisitor):  # type hint
         for expr in args:
             if is_constant_node(expr):
                 new_args.append(get_constant_value(expr))
-            else:
-                annexpr = self.visit(expr)
-                if not isinstance(annexpr, Name):
-                    raise TypeError("Literal requires Constant or enum")
-                new_args.append(annexpr)
+                continue
+            try:
+                # PEP 586: negative / unary integer literal, e.g. `Literal[-1]`
+                new_args.append(ast.literal_eval(expr))
+                continue
+            except (ValueError, SyntaxError, TypeError):
+                pass
+            annexpr = self.visit(expr)
+            if not isinstance(annexpr, Name):
+                raise TypeError("Literal requires Constant or enum")
+            new_args.append(annexpr)
         return Literal(new_args)
 
     def typing_Annotated(self, args: list[ast.expr]) -> Annotated:
@@ -371,6 +393,10 @@ class AnnExprVisitor:
 
     def visit_Annotated(self, annexpr: Annotated) -> None:
         self.visit(annexpr.origin)
+
+    def visit_Starred(self, annexpr: Starred) -> None:
+        self.write("*")
+        self._type_repr(annexpr.value)
 
     def visit_GASubscript(self, annexpr: GASubscript) -> None:
         self.visit(annexpr.origin)

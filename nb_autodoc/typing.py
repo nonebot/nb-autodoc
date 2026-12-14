@@ -2,6 +2,8 @@ import sys
 
 if sys.version_info >= (3, 9):
     from types import GenericAlias
+if sys.version_info >= (3, 10):
+    from types import UnionType as TypesUnionType
 
 from typing import TYPE_CHECKING, Any, Tuple, Union
 from typing_extensions import Protocol, TypeGuard
@@ -33,7 +35,12 @@ T_Annot = Union[T_GenericAlias, type, str, None]
 """Runtime annotation types."""
 
 
-if sys.version_info >= (3, 9):
+if sys.version_info >= (3, 10):
+    # PEP 604 implicit union type alias, e.g. `X = int | str`
+    def isgenericalias(obj: Any) -> TypeGuard[T_GenericAlias]:
+        return isinstance(obj, (GenericAlias, typing_GenericAlias, TypesUnionType))
+
+elif sys.version_info >= (3, 9):
 
     def isgenericalias(obj: Any) -> TypeGuard[T_GenericAlias]:
         return isinstance(obj, (GenericAlias, typing_GenericAlias))

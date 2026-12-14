@@ -17,6 +17,12 @@ f: te.TypeAlias = t.Union[
 ]
 
 
+g: te.TypeAlias = t.Union[  # inline comment
+    t.Set[int],  # another inline comment
+    t.Set[str],
+    t.Dict[int, "g"],
+]
+
 d: int = 1
 
 e = 1

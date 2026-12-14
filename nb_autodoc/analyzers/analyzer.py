@@ -62,7 +62,7 @@ class Analyzer:
                 exec(code, _globals, _locals)
 
     def analyze(self) -> None:
-        code = open(self.path, "r").read()
+        code = open(self.path, "r", encoding="utf-8").read()
         self.code = code
         tree = ast_parse(code, self.path)
         visitor = DefinitionFinder(package=self.package, source=code)

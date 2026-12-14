@@ -3,7 +3,7 @@ import itertools
 import sys
 from dataclasses import dataclass, field, replace
 from inspect import Signature
-from typing import Dict, List, NamedTuple, Optional, Union, cast
+from typing import Dict, List, NamedTuple, Optional, Tuple, Union, cast
 
 from .utils import (
     get_assign_names,
@@ -16,6 +16,11 @@ from .utils import (
 )
 
 _Member = Union["ImportFromData", "AssignData", "FunctionDefData", "ClassDefData"]
+
+
+def _get_type_params(node: ast.AST) -> Tuple[ast.AST, ...]:
+    """PEP 695/696 generic parameter list, empty on Python < 3.12."""
+    return tuple(getattr(node, "type_params", ()) or ())
 
 
 def _extract_docstring_scope(scope: Dict[str, _Member]) -> Dict[str, str]:
@@ -56,13 +61,18 @@ class ImportFromData:
 
 @dataclass
 class AssignData:
-    # store both ast.Assign and ast.AnnAssign
+    # store both ast.Assign, ast.AnnAssign and ast.TypeAlias
     order: int
     name: str
     annotation: Optional[ast.expr] = field(default=None, compare=False)
     type_comment: Optional[str] = None
     docstring: Optional[str] = None
     value: Optional[str] = field(default=None, compare=False)
+    # keep raw AST node to avoid re-parsing (inline comments may truncate source)
+    value_ast: Optional[ast.expr] = field(default=None, compare=False)
+    # PEP 695 `type X = ...`
+    type_alias: bool = False
+    type_params: Tuple[ast.AST, ...] = field(default=(), compare=False)
 
     def merge(self, other: "AssignData") -> "AssignData":
         # used in merging `__init__` level AssignData into class-level AssignData
@@ -79,6 +89,7 @@ class AssignData:
 class _overload(NamedTuple):
     signature: Signature
     docstring: Optional[str]
+    type_params: Tuple[ast.AST, ...] = ()
 
 
 @dataclass
@@ -90,6 +101,8 @@ class FunctionDefData:
     overloads: List[_overload] = field(default_factory=list)
     # assign docstring if overloaded
     assign_docstring: Optional[str] = None
+    # PEP 695 generic parameters (empty on py < 3.12)
+    type_params: Tuple[ast.AST, ...] = field(default=(), compare=False)
 
 
 @dataclass
@@ -103,6 +116,8 @@ class ClassDefData:
     methods: Dict[str, FunctionDefData] = field(default_factory=dict)
     type_checking_body: List[ast.stmt] = field(default_factory=list, compare=False)
     # type_checking_names: Dict[str, None] = field(default_factory=dict)
+    # PEP 695 generic parameters (empty on py < 3.12)
+    type_params: Tuple[ast.AST, ...] = field(default=(), compare=False)
 
 
 class DefinitionFinder:
@@ -207,14 +222,18 @@ class DefinitionFinder:
         function_data = scope.get(node.name)
         if not isinstance(function_data, FunctionDefData):
             function_data = FunctionDefData(next(self.counter), node.name)
+        type_params = _get_type_params(node)
         if self.is_overload(node):
             function_data.overloads.append(
                 _overload(
-                    signature_from_ast(node.args, node.returns), get_docstring(node)
+                    signature_from_ast(node.args, node.returns),
+                    get_docstring(node),
+                    type_params,
                 )
             )
         else:
             function_data.signature = signature_from_ast(node.args, node.returns)
+            function_data.type_params = type_params
         self.current_function = node
         if self.current_classes and node.name == "__init__":
             self.visit_body(node.body)
@@ -228,6 +247,7 @@ class DefinitionFinder:
         if self.current_function:
             return
         class_data = ClassDefData(next(self.counter), node.name)
+        class_data.type_params = _get_type_params(node)
         self.current_classes.append(class_data)
         self.visit_body(node.body)
         self.current_classes.pop()
@@ -271,12 +291,37 @@ class DefinitionFinder:
                 assign_data.docstring = docstring
             if node.value:
                 assign_data.value = ast.get_source_segment(self.source, node.value)
+                assign_data.value_ast = node.value
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         return self.visit_Assign(node)  # type: ignore
 
+    def visit_TypeAlias(self, node: ast.AST) -> None:
+        # PEP 695: `type Alias = ...` / `type Alias[T] = ...`
+        name_node = getattr(node, "name", None)
+        if not isinstance(name_node, ast.Name):
+            return
+        name = name_node.id
+        scope = self.get_current_frame().scope
+        assign_data = scope.get(name)
+        if not isinstance(assign_data, AssignData):
+            assign_data = AssignData(next(self.counter), name)
+            scope[name] = assign_data
+        assign_data.type_alias = True
+        assign_data.type_params = _get_type_params(node)
+        value = getattr(node, "value", None)
+        if isinstance(value, ast.expr):
+            assign_data.value_ast = value
+            assign_data.value = ast.get_source_segment(self.source, value)
+        next_stmt = self.next_stmt
+        if isinstance(next_stmt, ast.Expr) and is_constant_node(next_stmt.value):
+            docstring = get_constant_value(next_stmt.value)
+            if isinstance(docstring, str) and assign_data.docstring is None:
+                assign_data.docstring = docstring
+
     def visit_If(self, node: ast.If) -> None:
         test = unparse_attribute_or_name(node.test)
+        old_in_type_checking = self.in_type_checking
         if test:
             type_checking_ids = self.get_typing_ids("TYPE_CHECKING")
             if test in type_checking_ids and not self.in_type_checking:
@@ -288,7 +333,7 @@ class DefinitionFinder:
                     type_checking_body = self.module.type_checking_body
                 type_checking_body.extend(node.body)
         self.visit_body(node.body)
-        self.in_type_checking = False
+        self.in_type_checking = old_in_type_checking
 
     def visit_Import(self, node: ast.Import) -> None:
         if self.current_function or self.current_classes:
